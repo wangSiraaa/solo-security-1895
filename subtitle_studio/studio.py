@@ -422,3 +422,78 @@ class FontStudio:
 
     read_virtual_canvas = read_canvas
     read_back_canvas = read_canvas
+
+    # ---------- recycling vouchers / collection station ----------
+
+    def recalibration_table(
+        self,
+        raw: dict[str, Any] | Any | None = None,
+    ) -> "InkCalibration":
+        """Load the calibration table (per-ink destination categories).
+
+        Passing None returns the studio default.  Offline lesson data may
+        supply the table directly; no real pulping or chemistry is performed.
+        """
+
+        from .recycling import InkCalibration
+
+        if raw is None:
+            return InkCalibration()
+        if isinstance(raw, InkCalibration):
+            return raw
+        return InkCalibration.from_dict(raw)
+
+    def corner_voucher(
+        self,
+        corner: "Corner | dict[str, Any]",
+        *,
+        lock: dict[str, Any] | str | None = None,
+        calibration: "InkCalibration | dict[str, Any] | None" = None,
+    ) -> "Voucher":
+        """Issue a voucher attributing a named corner to its real print run.
+
+        ``lock`` may be a lock dict or a lock id already sealed in this store.
+        Ink contact is read from that locked edition's recorded footprints.
+        """
+
+        from .recycling import Corner, make_voucher
+
+        corner_obj = corner if isinstance(corner, Corner) else Corner.from_dict(corner)
+        if lock is None and corner_obj.source_lock_id is not None:
+            lock = self.get_lock(corner_obj.source_lock_id)
+        elif isinstance(lock, str):
+            lock = self.get_lock(lock)
+        cal = self.recalibration_table(calibration)
+        return make_voucher(corner_obj, lock, cal)
+
+    # Vocabulary aliases used by the lesson narrative.
+    issue_recycling_voucher = corner_voucher
+    corner_receipt = corner_voucher
+
+    def verify_corner_voucher(
+        self,
+        voucher: "Voucher",
+        *,
+        current_lock: dict[str, Any] | str | None = None,
+        calibration: "InkCalibration | dict[str, Any] | None" = None,
+    ) -> dict[str, Any]:
+        """Verify a voucher against the current print run for the same corner.
+
+        The old paper cannot be delivered if the region now carries new
+        sealed ink under the current run; a correction is required.
+        """
+
+        from .recycling import verify_voucher
+
+        if isinstance(current_lock, str):
+            current_lock = self.get_lock(current_lock)
+        cal = self.recalibration_table(calibration)
+        return verify_voucher(voucher, current_lock, cal)
+
+    def collection_station(
+        self,
+        calibration: "InkCalibration | dict[str, Any] | None" = None,
+    ) -> "CollectionStation":
+        from .recycling import CollectionStation
+
+        return CollectionStation(self.recalibration_table(calibration))

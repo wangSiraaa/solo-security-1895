@@ -12,7 +12,23 @@ sys.path.insert(0, str(ROOT))
 
 from subtitle_studio import FontStudio, LayoutProfile  # noqa: E402
 from subtitle_studio.acceptance import run_acceptance  # noqa: E402
-from subtitle_studio.errors import PackageQuotaError, StaleAdmissionError  # noqa: E402
+from subtitle_studio.errors import (  # noqa: E402
+    InsufficientWeightError,
+    MixedBagImmutableError,
+    PackageQuotaError,
+    StaleAdmissionError,
+    StaleReceiptError,
+)
+from subtitle_studio.recycling import (  # noqa: E402
+    CLASSROOM,
+    SIMULATION,
+    UNKNOWN,
+    Corner,
+    InkCalibration,
+    Region,
+    ink_contacts,
+)
+from subtitle_studio.recycling_acceptance import LESSON_CALIBRATION, restamp_package  # noqa: E402
 
 PACKAGES = ROOT / "packages"
 
@@ -129,6 +145,161 @@ class StudioTests(unittest.TestCase):
     def test_profile_rejects_bad_mode(self) -> None:
         with self.assertRaises(ValueError):
             LayoutProfile(text="x", mode="weird")
+
+    # ---------- paper-edge recycling vouchers ----------
+
+    def _lesson_lock(self):
+        return self.studio.lock_layout("启明学校", package_id="fangyuan", line_width=16)
+
+    def test_lock_records_real_ink_footprints(self) -> None:
+        lock = self._lesson_lock()
+        for glyph in lock["glyph_results"]:
+            self.assertEqual(glyph["ink"], glyph["rendered_char"])
+            self.assertTrue(glyph["footprint"])
+            for x, y in glyph["footprint"]:
+                self.assertEqual(lock["canvas"]["matrix"][y][x], 1)
+
+    def test_ink_contact_distinguishes_blank_and_sealed_regions(self) -> None:
+        lock = self._lesson_lock()
+        # Column 3 is blank in the real run; a 1x1 corner there touches no ink.
+        self.assertEqual(ink_contacts(lock, Region(3, 0, 4, 1)), {})
+        # Cell (8,0) is real 学 ink.
+        self.assertEqual(ink_contacts(lock, Region(8, 0, 9, 1)), {"学": [[8, 0]]})
+
+    def test_voucher_allows_classroom_only_without_sealed_ink(self) -> None:
+        lock = self._lesson_lock()
+        cal = self.studio.recalibration_table(LESSON_CALIBRATION)
+        blank = Corner("甲", "c-jia", Region(3, 0, 4, 5), lock["lock_id"], verified=True)
+        sealed = Corner("乙", "c-yi", Region(8, 0, 9, 1), lock["lock_id"], verified=True)
+        v_blank = self.studio.corner_voucher(blank, calibration=cal)
+        v_sealed = self.studio.corner_voucher(sealed, calibration=cal)
+        self.assertTrue(v_blank.verified)
+        self.assertIn(CLASSROOM, v_blank.allowed)
+        self.assertTrue(v_sealed.verified)
+        self.assertNotIn(CLASSROOM, v_sealed.allowed)
+        self.assertEqual(v_sealed.allowed, frozenset({SIMULATION}))
+
+    def test_unverified_corner_stays_pending(self) -> None:
+        lock = self._lesson_lock()
+        cal = self.studio.recalibration_table(LESSON_CALIBRATION)
+        corner = Corner("庚", "c-geng", Region(0, 0, 1, 1), lock["lock_id"], verified=False)
+        v = self.studio.corner_voucher(corner, calibration=cal)
+        self.assertEqual(v.status, UNKNOWN)
+        self.assertEqual(v.allowed, frozenset())
+
+    def test_wrong_run_yields_pending_voucher(self) -> None:
+        lock = self._lesson_lock()
+        cal = self.studio.recalibration_table(LESSON_CALIBRATION)
+        corner = Corner("甲", "c-jia2", Region(3, 0, 4, 5), "lock_not-this-run", verified=True)
+        v = self.studio.corner_voucher(corner, lock=lock, calibration=cal)
+        self.assertEqual(v.status, UNKNOWN)
+
+    def test_old_receipt_blocked_by_new_sealed_run(self) -> None:
+        lock = self._lesson_lock()
+        cal = self.studio.recalibration_table(LESSON_CALIBRATION)
+        jia = Corner("甲", "c-jia3", Region(3, 0, 4, 5), lock["lock_id"], verified=True)
+        voucher = self.studio.corner_voucher(jia, calibration=cal)
+        self.studio.import_dict(restamp_package("封", [(3, 0), (3, 2)]))
+        new_lock = self.studio.lock_layout("封", package_id="restamp-5c01", line_width=16)
+        with self.assertRaises(StaleReceiptError):
+            self.studio.verify_corner_voucher(voucher, current_lock=new_lock, calibration=cal)
+
+    def test_ordinary_bag_signs_only_with_blank_corner(self) -> None:
+        lock = self._lesson_lock()
+        cal = self.studio.recalibration_table(LESSON_CALIBRATION)
+        jia = Corner("甲", "c-jia4", Region(3, 0, 4, 5), lock["lock_id"], verified=True)
+        v = self.studio.corner_voucher(jia, calibration=cal)
+        station = self.studio.collection_station(LESSON_CALIBRATION)
+        bag = station.pre_sort([v], CLASSROOM)
+        result = station.deliver(bag.bag_id, CLASSROOM)
+        self.assertEqual(result["status"], "delivered")
+
+    def test_sealed_corner_cannot_enter_classroom(self) -> None:
+        lock = self._lesson_lock()
+        cal = self.studio.recalibration_table(LESSON_CALIBRATION)
+        yi = Corner("乙", "c-yi2", Region(8, 0, 9, 1), lock["lock_id"], verified=True)
+        v = self.studio.corner_voucher(yi, calibration=cal)
+        station = self.studio.collection_station(LESSON_CALIBRATION)
+        with self.assertRaises(Exception):
+            station.pre_sort([v], CLASSROOM)
+        bag = station.pre_sort([v], SIMULATION)
+        self.assertEqual(station.deliver(bag.bag_id, SIMULATION)["status"], "delivered")
+        blocked = station.deliver(bag.bag_id, CLASSROOM)
+        self.assertEqual(blocked["status"], "blocked")
+        self.assertEqual(blocked["reason"], "destination_not_permitted")
+
+    def test_mixed_bag_keeps_only_common_destination(self) -> None:
+        lock = self._lesson_lock()
+        cal = self.studio.recalibration_table(LESSON_CALIBRATION)
+        jia = Corner("甲", "c-jia5", Region(3, 0, 4, 5), lock["lock_id"], verified=True)
+        yi = Corner("乙", "c-yi3", Region(8, 0, 9, 1), lock["lock_id"], verified=True)
+        v_jia = self.studio.corner_voucher(jia, calibration=cal)
+        v_yi = self.studio.corner_voucher(yi, calibration=cal)
+        station = self.studio.collection_station(LESSON_CALIBRATION)
+        bag = station.pre_sort([v_jia], CLASSROOM, bag_id="mix")
+        station.add_voucher("mix", v_yi, mix=True)
+        self.assertEqual(bag.common_destinations(), frozenset({SIMULATION}))
+        self.assertEqual(station.deliver("mix", CLASSROOM)["status"], "blocked")
+        with self.assertRaises(MixedBagImmutableError):
+            station.relabel("mix", [CLASSROOM])
+        self.assertEqual(station.deliver("mix", SIMULATION)["status"], "delivered")
+
+    def test_withdrawal_deducts_real_bag_and_recover_by_receipt(self) -> None:
+        lock = self._lesson_lock()
+        cal = self.studio.recalibration_table(LESSON_CALIBRATION)
+        jia = Corner("甲", "c-jia6", Region(3, 0, 4, 5), lock["lock_id"], verified=True)
+        v = self.studio.corner_voucher(jia, calibration=cal)
+        station = self.studio.collection_station(LESSON_CALIBRATION)
+        station.pre_sort([v], CLASSROOM, bag_id="w")
+        station.get_bag("w").remaining_units = 5
+        first = station.deliver("w", CLASSROOM, units=2)
+        self.assertEqual(first["remaining_units"], 3)
+        with self.assertRaises(InsufficientWeightError):
+            station.deliver("w", CLASSROOM, units=9)
+        recovered = station.recover(first["issue_id"])
+        self.assertEqual(recovered["status"], "recovered_per_old_receipt")
+        self.assertEqual(station.get_bag("w").remaining_units, 5)
+
+    def test_old_unknown_mixed_stock_unrecoverable(self) -> None:
+        station = self.studio.collection_station(LESSON_CALIBRATION)
+        station.open_bag(bag_id="legacy", unknown_mixed=True)
+        result = station.deliver("legacy", SIMULATION)
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual(result["reason"], "old_mixed_stock_unrecoverable")
+
+    def test_whole_bag_only_refuses_late_single_unit(self) -> None:
+        lock = self._lesson_lock()
+        cal = self.studio.recalibration_table(LESSON_CALIBRATION)
+        c1 = Corner("丙", "c-bing", Region(3, 0, 4, 1), lock["lock_id"], verified=True)
+        c2 = Corner("丁", "c-ding", Region(3, 1, 4, 2), lock["lock_id"], verified=True)
+        v1 = self.studio.corner_voucher(c1, calibration=cal)
+        v2 = self.studio.corner_voucher(c2, calibration=cal)
+        station = self.studio.collection_station(LESSON_CALIBRATION)
+        bag = station.pre_sort([v1, v2], CLASSROOM, bag_id="whole")
+        bag.whole_bag_only = True
+        self.assertEqual(station.deliver("whole", CLASSROOM, units=1)["reason"], "whole_bag_only")
+        self.assertEqual(station.deliver("whole", CLASSROOM, units=2)["status"], "delivered")
+
+    def test_compose_requires_empty_box_and_paperwork(self) -> None:
+        lock = self._lesson_lock()
+        cal = self.studio.recalibration_table(LESSON_CALIBRATION)
+        c1 = Corner("戊", "c-wu", Region(0, 0, 1, 1), lock["lock_id"], verified=True)
+        c2 = Corner("己", "c-ji", Region(1, 0, 2, 1), lock["lock_id"], verified=True)
+        v1 = self.studio.corner_voucher(c1, calibration=cal)
+        v2 = self.studio.corner_voucher(c2, calibration=cal)
+        station = self.studio.collection_station(LESSON_CALIBRATION)
+        self.assertEqual(
+            station.compose([v1], empty_box=False, paperwork=True, paper_type_ok=True)["status"],
+            "deferred",
+        )
+        composed = station.compose([v1, v2], empty_box=True, paperwork=True, paper_type_ok=True)
+        self.assertEqual(composed["status"], "composed")
+        self.assertEqual(composed["units"], 2)
+
+    def test_builtin_acceptance_reports_withdrawn_bags(self) -> None:
+        result = run_acceptance(verbose=False)
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["delivered_bag_ids"])
 
 
 if __name__ == "__main__":

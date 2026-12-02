@@ -218,6 +218,68 @@ curl http://127.0.0.1:8765/api/locks/<lock_id>/canvas
 curl http://127.0.0.1:8765/api/admissions/<admission_id>/verify
 ```
 
+## 回收凭单与收集站（离线教案，纯记账）
+
+这是**虚构纸边回收**的离线模拟，只读取已锁版面里真实落墨的格位来记账，
+不做任何真实制浆或化学操作。它复用原有 `lock_layout` / `read_canvas` 入口：
+每次锁定都会在 `glyph_results[*]` 里记录 `ink`（实际渲染的墨种）和
+`footprint`（实际接触的绝对格位），凭单与收集站都据此判断。
+
+```python
+from subtitle_studio import FontStudio, Corner, Region
+
+studio = FontStudio(store_dir="/tmp/recycling")
+studio.import_path("packages/fangyuan.json")
+lock = studio.lock_layout("启明学校", package_id="fangyuan", line_width=16)
+
+calibration = {
+    "default": ["classroom", "simulation"],
+    "per_ink": {"学": ["simulation"]},   # 密封墨：只准模拟非课堂
+}
+
+# 甲角：已验实锁的空白格（第 3 列无墨），普通纸 -> 可进课堂
+jia = Corner("甲角", "C-甲", Region(3, 0, 4, 5), lock["lock_id"], verified=True)
+# 乙角：同版，但 (8,0) 是真实 学 墨 -> 密封墨，只准 simulation
+yi = Corner("乙角", "C-乙", Region(8, 0, 9, 1), lock["lock_id"], verified=True)
+
+v_jia = studio.corner_voucher(jia, calibration=calibration)
+v_yi = studio.corner_voucher(yi, calibration=calibration)
+assert "classroom" in v_jia.allowed          # 甲：普通纸
+assert v_yi.allowed == frozenset({"simulation"})  # 乙：密封墨
+```
+
+凭单要点：
+
+- 只按**实锁稿**（`lock_id`）和具名区域的真实墨接触下结论；没锁过、区域
+  没验过，`status` 就是 `pending_verification`，目的地留空。
+- 新锁版若在同一区域盖上密封墨，旧凭单对当前版**不成立**：`verify_corner_voucher`
+  抛 `StaleReceiptError`，不会误发。
+- 校准表给每种墨各自可去的类别；一个区域的可去类别取其中**所有**墨的交集，
+  密封墨会把共享类别收窄（例如只剩 `simulation`）。
+
+收集站 `studio.collection_station(calibration)` 独立记账：
+
+- 每袋各自记录具名角、承运点同意的用途和**剩余可交重量**；每次
+  `deliver(bag_id, destination, units=...)` 只扣指定实袋的余量。
+- 已真实混合的袋只剩**全袋共同许可**的去向；`relabel` 更正纸签不能把它
+  分回不存在的干净角（抛 `MixedBagImmutableError`）。
+- 未合入的分袋可逐角验；已发教学物用旧收条 `recover(issue_id)` 追回。
+- 两条可选方案：
+  - **专用小袋**（`pre_sort`）：流出印务台前按相容去向分袋，收集站收齐即交；
+    早已混入未知废角的旧存货 `unknown_mixed` 无法补办。
+  - **逐件收容器再组成成品袋**（`compose`）：先各自独立收角，现场预约后再
+    组成具名成品袋；纸种、空盒、手续齐时才交，否则 `deferred`。
+- 「整袋交」的袋设 `whole_bag_only=True`，晚到的一单位预约会被拒。
+
+命令行：
+
+```bash
+python3 -m subtitle_studio --store /tmp/sub corner-voucher 甲角 C-甲 3 0 4 5 \
+  --print-run <lock_id> --calibration /tmp/cal.json
+```
+
+内置验收（`selftest`）会跑完上述叙事，并打印**实际领去的袋号**。
+
 ## 测试
 
 ```bash

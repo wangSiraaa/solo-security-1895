@@ -59,3 +59,60 @@ class CycleDetected(GlyphRenderError):
 
 class LayoutOverflow(StudioError):
     """The locked profile has no feasible canvas area for the text."""
+
+
+# ---------- recycling vouchers / collection-station ledger ----------
+
+
+class RecyclingError(StudioError):
+    """Base class for fictional paper-edge recycling ledger errors."""
+
+
+class UnknownCornerError(RecyclingError):
+    def __init__(self, corner: str):
+        self.corner = corner
+        super().__init__(f"no verified corner named {corner!r}")
+
+
+class StaleReceiptError(RecyclingError):
+    """A receipt points at an old print run or a re-inked region."""
+
+    def __init__(self, corner: str, receipt_lock: str, current_lock: str | None):
+        self.corner = corner
+        self.receipt_lock = receipt_lock
+        self.current_lock = current_lock
+        super().__init__(
+            f"receipt for corner {corner!r} belongs to print run {receipt_lock}, "
+            f"but the current run is {current_lock or 'none'}"
+        )
+
+
+class DestinationNotPermittedError(RecyclingError):
+    def __init__(self, bag_id: str, destination: str, allowed: frozenset[str] | set[str]):
+        self.bag_id = bag_id
+        self.destination = destination
+        self.allowed = allowed
+        super().__init__(
+            f"bag {bag_id} may not be delivered to {destination!r}; "
+            f"whole-bag common destinations: {sorted(allowed)}"
+        )
+
+
+class InsufficientWeightError(RecyclingError):
+    def __init__(self, bag_id: str, requested: int, remaining: int):
+        self.bag_id = bag_id
+        self.requested = requested
+        self.remaining = remaining
+        super().__init__(
+            f"bag {bag_id} has {remaining} deliverable units left; requested {requested}"
+        )
+
+
+class UnknownBagError(RecyclingError):
+    def __init__(self, bag_id: str):
+        self.bag_id = bag_id
+        super().__init__(f"no bag numbered {bag_id!r}")
+
+
+class MixedBagImmutableError(RecyclingError):
+    """Relabelling a truly mixed bag must not be treated as real re-sorting."""

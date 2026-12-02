@@ -12,7 +12,6 @@ from .studio import FontStudio
 
 PACKAGE_DIR = Path(__file__).resolve().parent.parent / "packages"
 
-
 def _step(results: list[dict[str, Any]], name: str, detail: dict[str, Any]) -> None:
     results.append({"step": name, "ok": True, **detail})
 
@@ -58,6 +57,7 @@ def _duplicate_condition_package() -> dict[str, Any]:
 
 def run_acceptance(verbose: bool = True) -> dict[str, Any]:
     checks: list[dict[str, Any]] = []
+    delivered: list[str] = []
 
     def say(message: str) -> None:
         if verbose:
@@ -192,7 +192,24 @@ def run_acceptance(verbose: bool = True) -> dict[str, Any]:
         assert "梦" not in classic["promised_chars"]
         _step(checks, "live_preserves_actually_cheap_conditional_glyph", {})
 
-    return {"ok": True, "checks": checks}
+        # 7. Paper-edge recycling vouchers and the collection-station ledger,
+        # all driven by the real locked editions above.  This is simulation
+        # bookkeeping only; no real pulping or chemistry is performed.
+        from .recycling_acceptance import run_recycling_narrative
+
+        # Use a fresh store so the recycling bags do not collide with the
+        # locks already sealed above.
+        with tempfile.TemporaryDirectory(prefix="subtitle-recycling-") as rtmp:
+            rstudio = FontStudio(store_dir=rtmp)
+            rstudio.import_path(PACKAGE_DIR / "fangyuan.json")
+            recycling_checks = run_recycling_narrative(rstudio)
+        checks.extend(recycling_checks)
+        delivered = sorted(
+            bag for step in recycling_checks for bag in step.get("delivered_bag_ids", [])
+        )
+        say(f"[ok] recycling bags actually withdrawn: {', '.join(delivered)}")
+
+    return {"ok": True, "checks": checks, "delivered_bag_ids": delivered}
 
 
 if __name__ == "__main__":

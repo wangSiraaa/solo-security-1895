@@ -193,6 +193,11 @@ class GlyphResult:
     y: int
     requested_attempt: dict[str, Any] | None
     final_attempt: dict[str, Any]
+    # The ink actually laid down for this glyph (the rendered character) and
+    # the absolute canvas cells it really touched.  These make every "inked
+    # corner" attributable to a specific ink in this locked edition.
+    ink: str = ""
+    footprint: list[list[int]] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -206,6 +211,8 @@ class GlyphResult:
             "y": self.y,
             "requested_attempt": self.requested_attempt,
             "final_attempt": self.final_attempt,
+            "ink": self.ink or self.rendered_char,
+            "footprint": self.footprint or [],
         }
 
 
@@ -387,6 +394,13 @@ class LayoutEngine:
             for (px, py), value in final_attempt.stage.items():
                 canvas.paint(px, py, value)
 
+            # Record the real ink contact: the cells this glyph's final attempt
+            # actually painted, sorted for a deterministic, verifiable record.
+            footprint = sorted(
+                (list(cell) for cell in final_attempt.stage.keys()),
+                key=lambda c: (c[1], c[0]),
+            )
+
             results.append(
                 GlyphResult(
                     index=index,
@@ -399,6 +413,8 @@ class LayoutEngine:
                     y=y,
                     requested_attempt=requested_record,
                     final_attempt=final_attempt.to_dict() | {"fallback_kind": fallback_kind if outcome != "committed" else "requested_glyph"},
+                    ink=rendered_char,
+                    footprint=footprint,
                 )
             )
 

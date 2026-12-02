@@ -158,6 +158,34 @@ def cmd_cut_classic(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_corner_voucher(args: argparse.Namespace) -> int:
+    from .recycling import Corner, Region
+
+    studio = _studio(args)
+    region = Region(*args.region)
+    corner = Corner(
+        name=args.name,
+        custody_no=args.custody,
+        region=region,
+        source_lock_id=args.print_run,
+        verified=not args.unverified,
+        weight_units=args.weight,
+    )
+    calibration = None
+    if args.calibration:
+        calibration = json.loads(Path(args.calibration).read_text(encoding="utf-8"))
+    voucher = studio.corner_voucher(corner, calibration=calibration)
+    if args.format == "json":
+        _print_json(voucher.to_dict())
+    else:
+        print(f"voucher {voucher.custody_no} ({voucher.corner_name})")
+        print(f"  print run: {voucher.lock_id or '(unknown)'}")
+        print(f"  inks: {voucher.inks or '(none/blank)'}")
+        print(f"  status: {voucher.status}")
+        print(f"  allowed destinations: {sorted(voucher.allowed) or '(pending)'}")
+    return 0
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     from .server import run_server
 
@@ -240,6 +268,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_cut.add_argument("--chars", nargs="*", help="optional explicit admitted chars")
     p_cut.add_argument("--format", choices=["text", "json"], default="text")
     p_cut.set_defaults(func=cmd_cut_classic)
+
+    p_voucher = add_parser("corner-voucher", help="issue a recycling voucher for one named corner")
+    p_voucher.add_argument("name", help="corner name, e.g. 甲角")
+    p_voucher.add_argument("custody", help="custody number (保管号)")
+    p_voucher.add_argument("region", nargs=4, type=int, metavar=("X0", "Y0", "X1", "Y1"))
+    p_voucher.add_argument("--print-run", dest="print_run", default=None, help="lock id of the print run")
+    p_voucher.add_argument("--unverified", action="store_true", help="the run/region was never proven")
+    p_voucher.add_argument("--weight", type=int, default=1, help="deliverable weight units")
+    p_voucher.add_argument("--calibration", default=None, help="JSON file with the per-ink calibration table")
+    p_voucher.add_argument("--format", choices=["text", "json"], default="text")
+    p_voucher.set_defaults(func=cmd_corner_voucher)
 
     p_serve = add_parser("serve", help="run local JSON HTTP API")
     p_serve.add_argument("--host", default="127.0.0.1")
